@@ -2,7 +2,7 @@ import { familyKey, inferGroups, normalizeName } from './grouping.js';
 
 const MODULE_NAME = 'smart_resource_groups';
 const DISPLAY_NAME = '嘎嘎资源分组';
-const VERSION = '2.2.1';
+const VERSION = '2.2.2';
 const undoGrouping = new Map();
 let bulkSelection = null;
 const LEGACY_STORAGE_KEY = 'preset-group-manager:state';

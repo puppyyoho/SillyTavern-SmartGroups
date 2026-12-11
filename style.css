@@ -132,7 +132,6 @@ html.srg-popover-open body {
 }
 
 #srg-menu-entry > .srg-menu-slot {
-    visibility: hidden !important;
     flex-shrink: 0;
 }
 
