@@ -9,6 +9,13 @@
     --srg-shadow: 0 18px 60px rgba(0, 0, 0, 0.22);
 }
 
+.srg-search-hit { display: flex; align-items: center; }
+.srg-search-hit .srg-pop-item { flex: 1; min-width: 0; }
+#srg-manager-mask .pgm-preset:has([data-srg-locate]) .pgm-move { display: none; }
+#srg-manager-mask .dragging { opacity: .55; }
+#srg-manager-mask [data-srg-manager-toggle],
+#srg-manager-mask [data-srg-manager-select] { -webkit-touch-callout: none; user-select: none; }
+
 /* Tauri windows may use an overlay title bar. Keep the manager's close
    button below that native hit area; hosts can override the height if needed. */
 html.srg-tauri-runtime {

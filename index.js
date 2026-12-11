@@ -2,7 +2,9 @@ import { familyKey, inferGroups, normalizeName } from './grouping.js';
 
 const MODULE_NAME = 'smart_resource_groups';
 const DISPLAY_NAME = '嘎嘎资源分组';
-const VERSION = '2.1.31';
+const VERSION = '2.2.0';
+const undoGrouping = new Map();
+let bulkSelection = null;
 const LEGACY_STORAGE_KEY = 'preset-group-manager:state';
 const ROOT_ID = 'srg-root';
 const POPOVER_ID = 'srg-popover';
@@ -174,6 +176,7 @@ function normalizeResourceState(resource) {
             id: String(group.id || uid()),
             name: normalizeName(group.name) || '未命名分组',
             auto: Boolean(group.auto),
+            rule: typeof group.rule === 'string' ? group.rule : '',
         }))
         .filter(group => {
             if (ids.has(group.id)) return false;
@@ -502,10 +505,23 @@ class SelectAdapter {
     }
 }
 
-function applySmartGrouping(adapter, { announce = true, items = null } = {}) {
+function groupingSignature(state) {
+    return JSON.stringify([state.groups, state.assignments, state.manualAssignments]);
+}
+
+function applySmartGrouping(adapter, { announce = true, items = null, remember = announce } = {}) {
     const state = getResourceState(adapter.stateId);
-    const names = (items || adapter.getItems()).map(item => item.key);
-    const unlocked = names.filter(name => !state.manualAssignments[name]);
+    const before = remember ? clone(state) : null;
+    const resources = items || adapter.getItems();
+    const names = resources.map(item => item.key);
+    const rules = state.groups.filter(group => group.rule);
+    const unlocked = [];
+    for (const item of resources) {
+        if (state.manualAssignments[item.key]) continue;
+        const match = rules.find(group => item.label.toLocaleLowerCase().includes(group.rule.toLocaleLowerCase()));
+        if (match) state.assignments[item.key] = match.id;
+        else unlocked.push(item.key);
+    }
 
     for (const name of unlocked) delete state.assignments[name];
     const inferred = inferGroups(unlocked, { minGroupSize: settings.minGroupSize });
@@ -534,6 +550,10 @@ function applySmartGrouping(adapter, { announce = true, items = null } = {}) {
         }
     }
     state.fingerprint = resourceFingerprint(names);
+    if (remember) {
+        normalizeResourceState(state);
+        undoGrouping.set(adapter.stateId, { before, after: groupingSignature(state) });
+    }
     scheduleSave();
 
     if (announce) toast(`“${adapter.label}”已整理：${inferred.length} 个分组，${assigned} 个条目`, 'success');
@@ -943,9 +963,11 @@ function renderPopover() {
     }
 
     const renderItems = items => items.map(item => `
+        ${searching ? '<div class="srg-search-hit">' : ''}
         <button type="button" class="pgm-q-item srg-pop-item ${currentKeys.has(item.key) ? 'current' : ''}" data-srg-select="${escapeHtml(item.key)}" ${adapter.multiple ? `aria-pressed="${currentKeys.has(item.key) ? 'true' : 'false'}"` : ''}>
             <span class="pgm-current-dot srg-current-dot"></span><span>${escapeHtml(item.label)}</span>
         </button>
+        ${searching ? `<button type="button" data-pop-locate="${escapeHtml(item.key)}">定位</button></div>` : ''}
     `).join('');
 
     const sections = [];
@@ -986,6 +1008,16 @@ function renderPopover() {
     const list = popover.querySelector('.srg-pop-list');
     if (!shouldLocateCurrent) list.scrollTop = previousTop;
     const searchInput = popover.querySelector('[data-srg-pop-search]');
+    popover.querySelectorAll('[data-pop-locate]').forEach(button => button.onclick = () => {
+        const key = button.dataset.popLocate;
+        popoverSearch = '';
+        state.collapsed[state.assignments[key] || '__loose'] = false;
+        scheduleSave();
+        renderPopover();
+        const row = popover.querySelector('[data-srg-select="' + CSS.escape(key) + '"]');
+        centerItemInScroller(popover.querySelector('.pgm-quick-list'), row);
+        row?.focus({ preventScroll: true });
+    });
     bindSearchInput(searchInput, ({ value, selectionStart, selectionEnd }) => {
         popoverSearch = value;
         renderPopover();
@@ -1091,6 +1123,7 @@ function syncScopedManagerGeometry(viewportWidth, viewportHeight) {
 }
 
 function openManager(adapterId = '', { anchorRect = null } = {}) {
+    bulkSelection = null;
     activeAdapterId = resolveManagerAdapterId(adapterId);
     managerSearch = '';
     locateCurrentOnNextManagerRender = true;
@@ -1229,6 +1262,61 @@ function reorderGroup(state, sourceId, targetId, placeAfter = false) {
     return true;
 }
 
+function bindTouchDrag(body, adapter, state) {
+    let timer, source, target, origin, active = false;
+    function reset() {
+        clearTimeout(timer);
+        source?.classList.remove('dragging');
+        target?.classList.remove('drag-over');
+        source = target = null;
+        active = false;
+    }
+    body.addEventListener('touchstart', event => {
+        reset();
+        if (event.touches.length !== 1) return;
+        source = event.target.closest('[data-srg-manager-toggle], [data-srg-manager-select]');
+        if (!source || source.dataset.srgManagerToggle === '__loose') return;
+        origin = event.touches[0];
+        timer = setTimeout(() => {
+            if (!body.isConnected || !source) return;
+            active = true;
+            source.classList.add('dragging');
+        }, 420);
+    }, { passive: true });
+    body.addEventListener('touchmove', event => {
+        if (!source) return;
+        const { clientX: x, clientY: y } = event.touches[0];
+        if (!active) {
+            if (Math.hypot(x - origin.clientX, y - origin.clientY) > 7) reset();
+            return;
+        }
+        event.preventDefault();
+        const bounds = body.getBoundingClientRect();
+        if (y < bounds.top + 40) body.scrollTop -= 18;
+        if (y > bounds.bottom - 40) body.scrollTop += 18;
+        target?.classList.remove('drag-over');
+        target = document.elementFromPoint(x, y)?.closest('[data-srg-drop-group]');
+        if (!body.contains(target)) target = null;
+        target?.classList.add('drag-over');
+    }, { passive: false });
+    body.addEventListener('touchend', event => {
+        if (active) {
+            event.preventDefault();
+            if (target) {
+                const id = target.dataset.srgDropGroup;
+                if (source.hasAttribute('data-srg-manager-select')) assignItem(adapter.stateId, source.dataset.srgManagerSelect, id, true);
+                else {
+                    const bounds = target.getBoundingClientRect();
+                    reorderGroup(state, source.dataset.srgManagerToggle, id, event.changedTouches[0].clientY > bounds.top + bounds.height / 2);
+                }
+                renderManager();
+            }
+        }
+        reset();
+    }, { passive: false });
+    body.addEventListener('touchcancel', reset);
+}
+
 function renderManagerItem(adapter, item, state, dragEnabled = true) {
     const assigned = state.assignments[item.key] || '';
     const pinned = Boolean(state.manualAssignments[item.key]);
@@ -1238,9 +1326,11 @@ function renderManagerItem(adapter, item, state, dragEnabled = true) {
     return `
         <div class="pgm-preset srg-manager-item ${isManagerItemSelected(adapter, item.key) ? 'current' : ''}" draggable="${dragEnabled ? 'true' : 'false'}" data-srg-drag-item="${escapeHtml(item.key)}">
             <div class="pgm-preset-main">
+                ${bulkSelection ? `<input type="checkbox" aria-label="选择条目" data-srg-check="${escapeHtml(item.key)}" ${bulkSelection.has(item.key) ? 'checked' : ''}>` : ''}
                 <span class="pgm-drag" title="拖动到其他分组">⠿</span>
                 <button type="button" class="pgm-preset-name srg-item-name ${isManagerItemSelected(adapter, item.key) ? 'current' : ''}" data-srg-manager-select="${escapeHtml(item.key)}" title="切换到此条目">${escapeHtml(item.label)}</button>
             </div>
+            ${managerSearch.trim() && !bulkSelection ? `<button class="pgm-btn" data-srg-locate="${escapeHtml(item.key)}">定位</button>` : ''}
             <select class="pgm-move srg-group-select" data-srg-assign="${escapeHtml(item.key)}">${options}</select>
             <span class="srg-pin ${pinned ? 'active' : ''}" title="${pinned ? '手动位置：自动整理会保留' : '自动位置'}"><i class="fa-solid fa-thumbtack"></i></span>
         </div>
@@ -1336,8 +1426,12 @@ function renderManager() {
             <input type="search" class="pgm-search srg-search" data-srg-manager-search placeholder="搜索${escapeHtml(adapter.label)}..." value="${escapeHtml(managerSearch)}">
             <button type="button" class="pgm-btn primary srg-action-button" data-srg-smart>智能整理并合并</button>
             <button type="button" class="pgm-btn srg-action-button" data-srg-add-group>＋ 新建分组</button>
+            <button class="pgm-btn" data-bulk>${bulkSelection ? '退出多选' : '多选'}</button>
+            <button class="pgm-btn" data-rules>归组规则</button>
+            ${undoGrouping.get(adapter.stateId)?.after === groupingSignature(state) ? '<button class="pgm-btn" data-undo>撤销整理</button>' : ''}
+            ${bulkSelection ? `<button class="pgm-btn" data-all>全选当前结果</button><select aria-label="批量移动目标" data-target><option value="">未分组</option>${state.groups.map(g => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`).join('')}</select><button class="pgm-btn" data-move>移动所选</button>` : ''}
         </div>
-        <div class="pgm-hint srg-manager-hint">桌面端可拖动分组调整顺序，也可把条目拖到其他分组；手机端使用每行右侧的“移动到”。手动调整后的分组会保留，条目本体不会被修改。</div>
+        <div class="pgm-hint srg-manager-hint">手机长按组名可排序，长按条目名可移组。</div>
         <div class="pgm-body srg-manager-list">${sections.join('') || '<div class="pgm-empty srg-empty srg-empty-large">没有匹配的条目</div>'}</div>
     `;
 
@@ -1345,6 +1439,7 @@ function renderManager() {
     panel.querySelectorAll('[data-srg-tab]').forEach(button => {
         button.addEventListener('click', () => {
             activeAdapterId = button.dataset.srgTab || '';
+            bulkSelection = null;
             managerSearch = '';
             renderManager();
         });
@@ -1361,6 +1456,69 @@ function renderManager() {
         });
     });
     const searchInput = panel.querySelector('[data-srg-manager-search]');
+    panel.querySelector('[data-bulk]').onclick = () => {
+        bulkSelection = bulkSelection ? null : new Set();
+        renderManager();
+    };
+    panel.querySelectorAll('[data-srg-check]').forEach(box => {
+        box.onchange = () => box.checked ? bulkSelection.add(box.dataset.srgCheck) : bulkSelection.delete(box.dataset.srgCheck);
+    });
+    if (bulkSelection) {
+        panel.querySelector('[data-all]').onclick = () => {
+            for (const items of [...buckets.values(), loose]) for (const item of items) bulkSelection.add(item.key);
+            renderManager();
+        };
+        panel.querySelector('[data-move]').onclick = () => {
+            const target = panel.querySelector('[data-target]').value;
+            for (const item of managerItems) {
+                if (!bulkSelection.has(item.key)) continue;
+                if (target) state.assignments[item.key] = target;
+                else delete state.assignments[item.key];
+                state.manualAssignments[item.key] = true;
+            }
+            scheduleSave();
+            bulkSelection = null;
+            renderManager();
+        };
+    }
+    panel.querySelector('[data-undo]')?.addEventListener('click', () => {
+        const snapshot = undoGrouping.get(adapter.stateId);
+        if (snapshot?.after === groupingSignature(state)) {
+            settings.resources[adapter.stateId] = { ...snapshot.before, fingerprint: state.fingerprint };
+            scheduleSave();
+        }
+        undoGrouping.delete(adapter.stateId);
+        renderManager();
+    });
+    panel.querySelector('[data-rules]').onclick = () => {
+        const toolbar = panel.querySelector('.pgm-tools');
+        if (toolbar.querySelector('[data-rule-group]')) return;
+        if (!state.groups.length) return toast('请先新建分组', 'info');
+        toolbar.insertAdjacentHTML('beforeend', `<select aria-label="选择规则分组" data-rule-group>${state.groups.map(g => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`).join('')}</select><button class="pgm-btn" data-edit-rule>编辑关键词</button>`);
+        toolbar.querySelector('[data-edit-rule]').onclick = async () => {
+            const id = toolbar.querySelector('[data-rule-group]').value;
+            const group = state.groups.find(g => g.id === id);
+            const value = await promptText(group.name, '名称包含此关键词时归入本组。留空删除规则，多条命中时靠前分组优先。', group.rule || '');
+            if (value == null) return;
+            const live = getResourceState(adapter.stateId).groups.find(g => g.id === id);
+            if (!live) return;
+            live.rule = value.trim();
+            live.auto = false;
+            scheduleSave();
+            renderManager();
+        };
+    };
+    panel.querySelectorAll('[data-srg-locate]').forEach(button => button.onclick = () => {
+        const key = button.dataset.srgLocate;
+        state.managerCollapsed[state.assignments[key] || '__loose'] = false;
+        scheduleSave();
+        managerSearch = '';
+        renderManager();
+        const row = panel.querySelector('[data-srg-drag-item="' + CSS.escape(key) + '"]');
+        centerItemInScroller(panel.querySelector('.pgm-body'), row);
+        row?.querySelector('[data-srg-manager-select]')?.focus({ preventScroll: true });
+    });
+    if (!searching && !bulkSelection) bindTouchDrag(panel.querySelector('.pgm-body'), adapter, state);
     bindSearchInput(searchInput, ({ value, selectionStart, selectionEnd }) => {
         managerSearch = value;
         renderManager();
@@ -1569,7 +1727,7 @@ function createSettingsPanel() {
         let groups = 0;
         let assigned = 0;
         for (const adapter of getManagerAdapters()) {
-            const result = applySmartGrouping(adapter, { announce: false, items: getManagerItems(adapter) });
+            const result = applySmartGrouping(adapter, { announce: false, remember: true, items: getManagerItems(adapter) });
             groups += result.groups;
             assigned += result.assigned;
         }

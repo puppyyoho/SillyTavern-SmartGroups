@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
 
 const indexSource = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
@@ -61,3 +62,20 @@ assert.match(indexSource, /height: calc\(100dvh - var\(--srg-tauri-top-inset, 0p
 assert.match(indexSource, /max-height: calc\(100dvh - 14px - var\(--srg-tauri-top-inset, 0px\)\) !important;/, 'mobile manager content must fit below the Tauri safe area');
 
 console.log('ui-regressions.test.mjs: mobile manager regressions verified');
+
+// Exercise the same grouping path used by discovery and by the manager.
+const state = { groups: [{ id: 'first', rule: 'bridge' }, { id: 'second', rule: 'ashen' }],
+    manualAssignments: { locked: true }, assignments: { locked: 'second' } };
+const undo = new Map();
+const items = ['new', 'locked'].map(key => ({ key, label: 'Ashen Bridge' }));
+runInNewContext(indexSource.slice(indexSource.indexOf('function groupingSignature'), indexSource.indexOf('function assignItem')) +
+    '\napplySmartGrouping(adapter, { items, announce: false, remember: true });', {
+    adapter: { stateId: 'presets' }, items, getResourceState: () => state,
+    inferGroups: () => [], settings: { minGroupSize: 2 }, scheduleSave() {},
+    resourceFingerprint: names => names.join('|'), normalizeResourceState() {},
+    clone: structuredClone, undoGrouping: undo,
+});
+assert.equal(state.assignments.new, 'first');
+assert.equal(state.assignments.locked, 'second');
+assert.deepEqual(undo.get('presets').before.assignments, { locked: 'second' });
+assert.equal(undo.get('presets').after, JSON.stringify([state.groups, state.assignments, state.manualAssignments]));
