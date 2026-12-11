@@ -2,7 +2,7 @@ import { familyKey, inferGroups, normalizeName } from './grouping.js';
 
 const MODULE_NAME = 'smart_resource_groups';
 const DISPLAY_NAME = '嘎嘎资源分组';
-const VERSION = '2.1.30';
+const VERSION = '2.1.31';
 const LEGACY_STORAGE_KEY = 'preset-group-manager:state';
 const ROOT_ID = 'srg-root';
 const POPOVER_ID = 'srg-popover';
@@ -305,7 +305,6 @@ class SelectAdapter {
         this.changeHandler = () => {
             this.updateTrigger();
             if (activePopoverAdapterId === this.id) {
-                locateCurrentOnNextPopoverRender = !this.multiple;
                 renderPopover();
             }
             if (adapters.get(activeAdapterId)?.stateId === this.stateId && document.getElementById(MANAGER_ID)?.classList.contains('open')) {
@@ -489,7 +488,6 @@ class SelectAdapter {
         }
         this.updateTrigger();
         if (activePopoverAdapterId === this.id && itemListChanged) {
-            locateCurrentOnNextPopoverRender = true;
             renderPopover();
         }
         if ((itemListChanged || selectionChanged) && adapters.get(activeAdapterId)?.stateId === this.stateId && document.getElementById(MANAGER_ID)?.classList.contains('open')) renderManager();
@@ -976,6 +974,7 @@ function renderPopover() {
         `);
     }
 
+    const previousTop = popover.querySelector('.srg-pop-list')?.scrollTop || 0;
     popover.innerHTML = `
         <div class="pgm-quick-head srg-pop-toolbar">
             <input type="search" class="pgm-search srg-search" data-srg-pop-search placeholder="搜索${escapeHtml(adapter.label)}..." value="${escapeHtml(popoverSearch)}">
@@ -984,6 +983,8 @@ function renderPopover() {
         <div class="pgm-quick-list srg-pop-list">${sections.join('') || '<div class="pgm-empty srg-empty">没有匹配的条目</div>'}</div>
     `;
 
+    const list = popover.querySelector('.srg-pop-list');
+    if (!shouldLocateCurrent) list.scrollTop = previousTop;
     const searchInput = popover.querySelector('[data-srg-pop-search]');
     bindSearchInput(searchInput, ({ value, selectionStart, selectionEnd }) => {
         popoverSearch = value;
@@ -1017,8 +1018,8 @@ function renderPopover() {
     if (shouldLocateCurrent) {
         locateCurrentOnNextPopoverRender = false;
         requestAnimationFrame(() => {
-            const currentItem = popover.querySelector('.srg-pop-item.current');
-            centerItemInScroller(popover.querySelector('.srg-pop-list'), currentItem);
+            if (!list.isConnected || !popover.classList.contains('open')) return;
+            centerItemInScroller(list, list.querySelector('.srg-pop-item.current'));
             positionPopover(adapter);
         });
     } else {
@@ -1406,14 +1407,6 @@ function renderManager() {
         draggingGroupId = '';
         panel.querySelectorAll('.dragging, .drag-over').forEach(element => element.classList.remove('dragging', 'drag-over'));
     };
-    const rerenderAtCurrentScroll = () => {
-        const scrollTop = panel.querySelector('.pgm-body')?.scrollTop || 0;
-        renderManager();
-        requestAnimationFrame(() => {
-            const body = panel.querySelector('.pgm-body');
-            if (body) body.scrollTop = Math.min(scrollTop, Math.max(0, body.scrollHeight - body.clientHeight));
-        });
-    };
     panel.querySelectorAll('[data-srg-drag-item][draggable="true"]').forEach(row => {
         row.addEventListener('dragstart', event => {
             event.stopPropagation();
@@ -1462,14 +1455,14 @@ function renderManager() {
             if (draggingItemKey) {
                 assignItem(adapter.stateId, draggingItemKey, targetGroupId, true);
                 clearDragState();
-                rerenderAtCurrentScroll();
+                renderManager();
                 return;
             }
             const bounds = section.getBoundingClientRect();
             const placeAfter = event.clientY > bounds.top + bounds.height / 2;
             const changed = reorderGroup(state, draggingGroupId, targetGroupId, placeAfter);
             clearDragState();
-            if (changed) rerenderAtCurrentScroll();
+            if (changed) renderManager();
         });
     });
     panel.querySelectorAll('[data-srg-up]').forEach(button => button.addEventListener('click', () => {
@@ -1518,15 +1511,10 @@ function renderManager() {
     }));
     if (shouldLocateCurrent) {
         locateCurrentOnNextManagerRender = false;
-        requestAnimationFrame(() => {
-            const currentItem = panel.querySelector('.pgm-preset.current');
-            centerItemInScroller(panel.querySelector('.pgm-body'), currentItem);
-        });
+        const body = panel.querySelector('.pgm-body');
+        centerItemInScroller(body, body?.querySelector('.pgm-preset.current'));
     } else if (shouldRestoreScroll) {
-        requestAnimationFrame(() => {
-            const body = panel.querySelector('.pgm-body');
-            if (body) body.scrollTop = Math.min(previousScrollTop, Math.max(0, body.scrollHeight - body.clientHeight));
-        });
+        panel.querySelector('.pgm-body').scrollTop = previousScrollTop;
     }
 }
 
