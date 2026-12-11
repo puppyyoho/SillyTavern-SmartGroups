@@ -2,7 +2,7 @@ import { familyKey, inferGroups, normalizeName } from './grouping.js';
 
 const MODULE_NAME = 'smart_resource_groups';
 const DISPLAY_NAME = '嘎嘎资源分组';
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 const undoGrouping = new Map();
 let bulkSelection = null;
 const LEGACY_STORAGE_KEY = 'preset-group-manager:state';
@@ -1800,10 +1800,16 @@ function scrubMenuEntryIcon(item) {
         label = document.createElement('span');
         label.className = 'srg-menu-label';
         item.replaceChildren(label);
-    } else {
-        for (const child of [...item.children]) {
-            if (child !== label) child.remove();
-        }
+    }
+    let slot = item.querySelector(':scope > .srg-menu-slot');
+    if (!slot) {
+        slot = document.createElement('i');
+        slot.className = 'srg-menu-slot extensionsMenuExtensionButton fa-solid fa-fw fa-folder';
+        slot.setAttribute('aria-hidden', 'true');
+        item.prepend(slot);
+    }
+    for (const child of [...item.children]) {
+        if (child !== label && child !== slot) child.remove();
     }
     if (label.textContent !== DISPLAY_NAME) label.textContent = DISPLAY_NAME;
 }
